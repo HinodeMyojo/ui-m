@@ -14,9 +14,11 @@ import {
   setWorkItemDeadline,
   setWorkSlots,
   setWorkItemCarry,
+  setWorkItemStatus,
   setWorkMode,
   updateTaskAPI,
 } from "@/components/api.js";
+import { conveyorLocalOn, sendToConveyor } from "@/composables/conveyor.js";
 import { siteInstant, siteMinutes, siteTime, siteYmd } from "@/utils/siteTime.js";
 
 // Общий вид дня: все карточки разом. Отсюда день не только читают, но и
@@ -868,10 +870,36 @@ async function pickMode(kind, target, mode, event) {
   } catch (e) {
     target.workMode = prev;
     subError.value = e.message || "не удалось сохранить пометку";
+    return;
   } finally {
     const busy = new Set(modeBusy.value);
     busy.delete(target.id);
     modeBusy.value = busy;
+  }
+  if (next === "ai" && conveyorLocalOn()) await sendPickToConveyor(kind, target);
+}
+
+// Режим А конвейера задач: дело с 🤖 сразу уходит конвейеру на этом
+// компьютере. Забранная карточка встаёт «в работе» — как при режиме Б, когда
+// её забирает сам конвейер.
+async function sendPickToConveyor(kind, target) {
+  const isCard = kind === "items";
+  try {
+    const result = await sendToConveyor({
+      ref: (isCard ? "card:" : "task:") + target.id,
+      title: target.title,
+      parent: target.parentTitle || null,
+    });
+    if (!result.taken) {
+      subError.value = "конвейер не взял: " + result.reason;
+      return;
+    }
+    if (isCard) {
+      await setWorkItemStatus(target.id, { status: "doing", date: props.date });
+      emit("refresh");
+    }
+  } catch (e) {
+    subError.value = e.message;
   }
 }
 

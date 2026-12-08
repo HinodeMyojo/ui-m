@@ -7,6 +7,7 @@
 // отпечаток. Как подключать — вкладки под ключом.
 import { computed, onMounted, ref } from "vue";
 import { fetchAiTokens, issueAiToken, revokeAiToken } from "./api";
+import { conveyorLocalOn, setConveyorLocal } from "@/composables/conveyor.js";
 
 const props = defineProps({
   guest: { type: Boolean, default: false },
@@ -18,6 +19,11 @@ const busy = ref(false);
 const issued = ref(null);
 const copiedKey = ref("");
 const tab = ref("claude");
+const conveyorLocal = ref(conveyorLocalOn());
+
+function toggleConveyorLocal() {
+  setConveyorLocal(conveyorLocal.value);
+}
 
 const TTL = [
   { value: 60, label: "1 час" },
@@ -224,6 +230,17 @@ function left(t) {
       </div>
     </div>
 
+    <div class="ak-conveyor">
+      <label class="ak-check">
+        <input v-model="conveyorLocal" type="checkbox" @change="toggleConveyorLocal" />
+        Конвейер задач: режим А в этом браузере
+      </label>
+      <p class="hint">
+        Обычно конвейер сам раз в минуту забирает дела с 🤖 по своему ключу (режим Б). В режиме А дело с 🤖 сразу
+        отправляет эта страница на 127.0.0.1:5490 — в конвейере тогда тоже нужен <code>mode: local</code>.
+      </p>
+    </div>
+
     <p v-if="error" class="error">{{ error }}</p>
   </section>
 </template>
@@ -303,6 +320,10 @@ function left(t) {
 
 .ak-check {
   white-space: nowrap;
+}
+
+.ak-conveyor {
+  margin-top: 16px;
 }
 
 .ak-issued {
