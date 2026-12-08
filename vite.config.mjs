@@ -1,5 +1,7 @@
 import { fileURLToPath, URL } from "node:url";
 import { createRequire } from "node:module";
+import { cpSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
@@ -10,13 +12,30 @@ import mdiCss from "./vite-plugin-mdi.mjs";
 const require = createRequire(import.meta.url);
 const { version } = require("./package.json");
 
+// Шрифты доски (Excalidraw) едут в сборку: без них он тянет их с esm.sh.
+// Путь к ним задаёт components/boards/boardIsland.js.
+function excalidrawFonts() {
+  let outDir = "";
+  return {
+    name: "excalidraw-fonts",
+    apply: "build",
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      const fonts = fileURLToPath(new URL("./node_modules/@excalidraw/excalidraw/dist/prod/fonts", import.meta.url));
+      cpSync(fonts, resolve(outDir, "excalidraw/fonts"), { recursive: true });
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(version),
     __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
   },
-  plugins: [vue(), vueDevTools(), tailwindcss(), mdiCss()],
+  plugins: [vue(), vueDevTools(), tailwindcss(), mdiCss(), excalidrawFonts()],
   // Поток разбора LikeC4 («Архитектура») подгружает части парсера лениво, а
   // формат iife по умолчанию динамических импортов внутри воркера не умеет.
   worker: {

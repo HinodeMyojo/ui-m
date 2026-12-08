@@ -105,6 +105,19 @@ const router = createRouter({
       component: () => import("../views/WorkspaceView.vue"),
     },
     {
+      // Доски: бесконечный холст для раскладки мыслей (Excalidraw).
+      path: "/boards",
+      name: "Boards",
+      component: () => import("../views/BoardsView.vue"),
+    },
+    {
+      // fullscreen — холст занимает экран целиком, без нижнего меню телефона.
+      path: "/boards/:id",
+      name: "Board",
+      component: () => import("../views/BoardView.vue"),
+      meta: { calm: true, noWeather: true, fullscreen: true },
+    },
+    {
       // Календарь: события, пары, встречи; сверка с Google Calendar.
       path: "/calendar",
       name: "Calendar",

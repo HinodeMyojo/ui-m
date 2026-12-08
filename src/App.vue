@@ -81,7 +81,7 @@ const showTabBar = computed(() => {
   if (!isMobile.value) return false;
   if (sessionFocus.value) return false;
   if (route.meta?.public) return false;
-  if (FULLSCREEN.includes(route.path)) return false;
+  if (FULLSCREEN.includes(route.path) || route.meta?.fullscreen) return false;
   if (route.path.endsWith("/print")) return false;
   return true;
 });
