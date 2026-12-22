@@ -24,6 +24,8 @@ import {
 } from "@/components/calendarApi.js";
 import CalendarEventModal from "@/components/calendar/CalendarEventModal.vue";
 import CalendarTodayPanel from "@/components/calendar/CalendarTodayPanel.vue";
+import CalendarRhythmCard from "@/components/calendar/CalendarRhythmCard.vue";
+import { RHYTHM, rhythmOf } from "@/components/calendar/monthRhythm.js";
 import {
   LAYERS,
   addDays,
@@ -53,6 +55,7 @@ const currentView = ref(
   isMobile.value ? "listMonth" : localStorage.getItem(VIEW_KEY) || "timeGridWeek",
 );
 const viewTitle = ref("");
+const viewMonth = ref(new Date());
 const range = ref({ from: "", to: "" });
 
 const rawEvents = ref([]);
@@ -66,6 +69,7 @@ function toggleLayer(key) {
   hidden.value = next;
   localStorage.setItem(HIDDEN_KEY, JSON.stringify([...next]));
 }
+const showRhythm = computed(() => !hidden.value.has("rhythm"));
 const layerCounts = computed(() => {
   const out = {};
   for (const ev of rawEvents.value) out[ev.category] = (out[ev.category] || 0) + 1;
@@ -191,8 +195,9 @@ function toFc(ev) {
     start: ev.start,
     end: ev.end,
     allDay: ev.allDay,
-    backgroundColor: color,
+    backgroundColor: `color-mix(in srgb, ${color} 22%, #1a1c22)`,
     borderColor: color,
+    textColor: `color-mix(in srgb, ${color} 55%, #fff)`,
     classNames: ev.googlePending && status.value?.connected ? ["cal-pending"] : [],
     extendedProps: { raw: ev },
   };
@@ -200,6 +205,18 @@ function toFc(ev) {
 
 // Призрак выделения и перетаскивания — событие без наших данных.
 const rawOf = (arg) => arg.event.extendedProps?.raw || {};
+
+// Ритм месяца: в месяце — в клетке дня, в неделе и дне — под заголовком.
+function rhythmChips(arg) {
+  if (!showRhythm.value || arg.isOther) return [];
+  return rhythmOf(arg.date).map((key) => ({ key, ...RHYTHM[key] }));
+}
+
+const headTitle = computed(() => {
+  if (!currentView.value.endsWith("Month")) return viewTitle.value;
+  const month = viewMonth.value.toLocaleDateString("ru-RU", { month: "long" });
+  return `${month} ${viewMonth.value.getFullYear()}`;
+});
 
 const fcEvents = computed(() =>
   rawEvents.value.filter((ev) => !hidden.value.has(ev.category)).map(toFc),
@@ -293,12 +310,14 @@ const options = computed(() => ({
   initialDate: typeof route.query.date === "string" ? route.query.date : undefined,
   headerToolbar: false,
   height: currentView.value === "listMonth" ? "auto" : height.value,
-  firstDay: 1,
+  // Рабочая неделя начинается в воскресенье.
+  firstDay: 0,
   nowIndicator: true,
   editable: true,
   selectable: true,
   selectMirror: true,
   dayMaxEvents: true,
+  fixedWeekCount: false,
   // В месяце — цветные плашки, а не точки: слой виден с первого взгляда.
   eventDisplay: "block",
   weekNumbers: false,
@@ -313,6 +332,7 @@ const options = computed(() => ({
   events: fcEvents.value,
   datesSet: (info) => {
     viewTitle.value = info.view.title;
+    viewMonth.value = info.view.currentStart;
     currentView.value = info.view.type;
     const from = ymd(info.start);
     const to = ymd(info.end);
@@ -378,18 +398,20 @@ onBeforeUnmount(() => {
 <template>
   <div class="cal-page" :class="{ mobile: isMobile }">
     <header class="cal-head">
-      <div class="cal-head-left">
-        <button class="cal-btn ghost" title="На главную" @click="router.push('/')">←</button>
-        <h1>🗓️ Календарь</h1>
-        <div class="cal-nav">
-          <button class="cal-btn" @click="prev">‹</button>
-          <button class="cal-btn" @click="goToday">Сегодня</button>
-          <button class="cal-btn" @click="next">›</button>
-        </div>
-        <span class="cal-range">{{ viewTitle }}</span>
-        <span v-if="zoneNote" class="cal-zone" title="События показаны в часовой зоне этого устройства">🕐 {{ zoneNote }}</span>
+      <div class="cal-title">
+        <p class="cal-kicker">
+          <button class="cal-back" title="На главную" @click="router.push('/')">← Главная</button>
+          <span>Календарь</span>
+          <span v-if="zoneNote" class="cal-zone" title="События показаны в часовой зоне этого устройства">{{ zoneNote }}</span>
+        </p>
+        <h1>{{ headTitle }}</h1>
       </div>
       <div class="cal-head-right">
+        <div class="cal-nav">
+          <button class="cal-btn" title="Назад (←)" @click="prev">‹</button>
+          <button class="cal-btn" title="Сегодня (T)" @click="goToday">Сегодня</button>
+          <button class="cal-btn" title="Вперёд (→)" @click="next">›</button>
+        </div>
         <div class="cal-views">
           <button
             v-for="v in VIEWS"
@@ -460,6 +482,15 @@ onBeforeUnmount(() => {
           <span class="cal-layer-name">{{ l.emoji }} {{ l.title }}</span>
           <span class="cal-layer-n">{{ layerCounts[l.key] || "" }}</span>
         </button>
+        <button
+          class="cal-layer"
+          :class="{ off: !showRhythm }"
+          :style="{ '--c': RHYTHM.goal.color }"
+          @click="toggleLayer('rhythm')"
+        >
+          <span class="cal-dot"></span>
+          <span class="cal-layer-name">Ритм месяца</span>
+        </button>
         <div class="cal-hint">
           Выдели время на сетке — новое событие. Тащи и растягивай — перенос. Клавиши: N — новое, T — сегодня, ← → — листать.
         </div>
@@ -467,6 +498,28 @@ onBeforeUnmount(() => {
 
       <main class="cal-main">
         <FullCalendar ref="fc" :options="options">
+          <template #dayCellContent="arg">
+            <span class="cal-daynum">{{ arg.dayNumberText }}</span>
+            <span
+              v-for="c in arg.view.type === 'dayGridMonth' ? rhythmChips(arg) : []"
+              :key="c.key"
+              class="cal-chip"
+              :style="{ '--c': c.color }"
+            >
+              {{ c.title }}
+            </span>
+          </template>
+          <template #dayHeaderContent="arg">
+            <span>{{ arg.text }}</span>
+            <span
+              v-for="c in arg.view.type.startsWith('timeGrid') ? rhythmChips(arg) : []"
+              :key="c.key"
+              class="cal-chip"
+              :style="{ '--c': c.color }"
+            >
+              {{ c.title }}
+            </span>
+          </template>
           <template #eventContent="arg">
             <div class="cal-ev" :class="{ list: arg.view.type.startsWith('list') }">
               <span v-if="arg.timeText && !arg.view.type.startsWith('list')" class="cal-ev-time">{{ arg.timeText }}</span>
@@ -482,15 +535,18 @@ onBeforeUnmount(() => {
         </FullCalendar>
       </main>
 
-      <CalendarTodayPanel
-        class="cal-today"
-        :today="today"
-        :events="todayEvents"
-        :cards="todayCards"
-        :loading="todayLoading"
-        @open="openEvent"
-        @create="newToday"
-      />
+      <div class="cal-side">
+        <CalendarRhythmCard v-if="showRhythm" :today="today" :month="viewMonth" />
+        <CalendarTodayPanel
+          class="cal-today"
+          :today="today"
+          :events="todayEvents"
+          :cards="todayCards"
+          :loading="todayLoading"
+          @open="openEvent"
+          @create="newToday"
+        />
+      </div>
     </div>
 
     <CalendarEventModal
@@ -506,110 +562,150 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .cal-page {
+  --bg: #111216;
+  --card: #1a1c22;
+  --card2: #23262e;
+  --line: #2b2e37;
+  --ink: #ece9e3;
+  --soft: #c4c1bb;
+  --mute: #8b8e98;
   width: calc(100% - 48px);
   max-width: 2000px;
   margin: 0 auto;
-  padding: 14px 0 24px;
-  color: #e6e8ef;
+  padding: 20px 0 24px;
+  color: var(--ink);
+  font-family: Onest, Inter, system-ui, sans-serif;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
   min-height: 100vh;
   box-sizing: border-box;
 }
 .cal-head {
   display: flex;
   justify-content: space-between;
-  align-items: center;
-  gap: 10px;
+  align-items: flex-end;
+  gap: 16px;
   flex-wrap: wrap;
 }
-.cal-head-left,
+.cal-kicker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 4px;
+  color: var(--mute);
+  font-size: 14px;
+}
+.cal-back {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--mute);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cal-back:hover {
+  color: var(--ink);
+}
+.cal-title h1 {
+  margin: 0;
+  font-size: clamp(30px, 3.4vw, 46px);
+  line-height: 1.05;
+  font-weight: 700;
+}
+.cal-title h1::first-letter {
+  text-transform: uppercase;
+}
+.cal-zone {
+  font-size: 13px;
+}
 .cal-head-right {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
-.cal-head h1 {
-  margin: 0;
-  font-size: 22px;
-}
-.cal-range {
-  font-size: 17px;
-  font-weight: 600;
-  text-transform: capitalize;
-  color: #cfd3e0;
-}
-.cal-zone {
-  font-size: 12px;
-  color: #8a8fa0;
-  border: 1px dashed #2b2f3b;
-  border-radius: 999px;
-  padding: 2px 8px;
-}
 .cal-nav {
   display: flex;
-  gap: 4px;
+  gap: 6px;
 }
 .cal-btn {
-  border: 1px solid #2b2f3b;
-  background: #232633;
-  color: #e6e8ef;
-  border-radius: 9px;
-  padding: 7px 12px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  border-radius: 10px;
+  min-height: 40px;
+  padding: 0 14px;
+  font: inherit;
   font-size: 14px;
   cursor: pointer;
 }
 .cal-btn:hover {
-  background: #2a2e3c;
+  background: var(--card2);
 }
 .cal-btn.primary {
-  background: #6e4aff;
-  border-color: #6e4aff;
-  color: #fff;
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg);
   font-weight: 600;
+}
+.cal-btn.primary:hover {
+  background: #fff;
 }
 .cal-btn.ghost {
   background: transparent;
 }
+.cal-btn:focus-visible,
+.cal-seg:focus-visible,
+.cal-google:focus-visible,
+.cal-layer:focus-visible,
+.cal-back:focus-visible {
+  outline: 2px solid #6fb3ff;
+  outline-offset: 2px;
+}
 .cal-views {
   display: flex;
-  background: #1b1d25;
-  border: 1px solid #2b2f3b;
+  background: var(--card);
+  border: 1px solid var(--line);
   border-radius: 10px;
-  padding: 2px;
+  padding: 3px;
 }
 .cal-seg {
   border: none;
   background: transparent;
-  color: #b8bccb;
-  padding: 6px 12px;
-  border-radius: 8px;
+  color: var(--soft);
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 14px;
   cursor: pointer;
-  font-size: 13px;
 }
 .cal-seg.on {
-  background: #6e4aff;
-  color: #fff;
+  background: var(--ink);
+  color: var(--bg);
 }
 .cal-google {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid #2b2f3b;
-  background: #1b1d25;
-  color: #cfd3e0;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--soft);
   border-radius: 999px;
-  padding: 5px 12px 5px 5px;
+  min-height: 40px;
+  padding: 0 14px 0 8px;
+  font: inherit;
   font-size: 13px;
   cursor: pointer;
 }
 .cal-google.ok {
-  border-color: rgba(34, 197, 94, 0.4);
+  border-color: rgba(95, 212, 176, 0.45);
 }
 .cal-google.bad {
-  border-color: rgba(239, 68, 68, 0.5);
+  border-color: rgba(255, 111, 89, 0.55);
 }
 .cal-g {
   width: 22px;
@@ -624,13 +720,13 @@ onBeforeUnmount(() => {
   justify-content: center;
 }
 .cal-pending-n {
-  color: #a58bff;
+  color: #d2b0ff;
 }
 .cal-gpanel {
   align-self: flex-end;
   width: min(520px, 100%);
-  background: #1b1d25;
-  border: 1px solid #2b2f3b;
+  background: var(--card);
+  border: 1px solid var(--line);
   border-radius: 14px;
   padding: 12px 14px;
   display: flex;
@@ -640,7 +736,7 @@ onBeforeUnmount(() => {
 }
 .cal-gpanel p {
   margin: 0;
-  color: #b8bccb;
+  color: var(--soft);
   font-size: 13px;
 }
 .cal-grow,
@@ -651,15 +747,15 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 .cal-input {
-  background: #14161c;
-  border: 1px solid #2b2f3b;
-  color: #e6e8ef;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
   border-radius: 8px;
   padding: 6px 8px;
   width: 180px;
 }
 .cal-muted {
-  color: #8a8fa0;
+  color: var(--mute);
   font-size: 13px;
 }
 .cal-err {
@@ -682,39 +778,39 @@ onBeforeUnmount(() => {
 }
 .cal-body {
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr) 320px;
-  gap: 14px;
+  grid-template-columns: 190px minmax(0, 1fr) 340px;
+  gap: 18px;
   align-items: start;
 }
 .cal-layers {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   position: sticky;
   top: 12px;
 }
 .cal-section {
-  font-size: 11px;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  color: #7a7f8e;
-  margin-bottom: 4px;
+  font-size: 14px;
+  color: var(--mute);
+  margin-bottom: 6px;
 }
 .cal-layer {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   border: none;
   background: transparent;
-  color: #e6e8ef;
-  padding: 6px 8px;
+  color: var(--ink);
+  min-height: 36px;
+  padding: 0 8px;
   border-radius: 8px;
   cursor: pointer;
   text-align: left;
+  font: inherit;
   font-size: 14px;
 }
 .cal-layer:hover {
-  background: #1b1d25;
+  background: var(--card);
 }
 .cal-layer.off {
   opacity: 0.4;
@@ -723,9 +819,9 @@ onBeforeUnmount(() => {
   background: transparent;
 }
 .cal-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
   border: 2px solid var(--c);
   background: var(--c);
   flex: none;
@@ -734,31 +830,54 @@ onBeforeUnmount(() => {
   flex: 1;
 }
 .cal-layer-n {
-  font-size: 12px;
-  color: #7a7f8e;
+  font-size: 13px;
+  color: var(--mute);
 }
 .cal-hint {
-  margin-top: 12px;
-  font-size: 12px;
+  margin-top: 14px;
+  font-size: 13px;
   line-height: 1.45;
-  color: #6b7080;
+  color: var(--mute);
 }
 .cal-main {
   min-width: 0;
-  background: #1b1d25;
-  border: 1px solid #262933;
-  border-radius: 14px;
-  padding: 8px;
 }
-.cal-today {
+.cal-side {
   position: sticky;
   top: 12px;
-  background: #16181f;
-  border: 1px solid #262933;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+}
+.cal-today {
+  background: var(--card);
+  border: 1px solid var(--line);
   border-radius: 14px;
   padding: 12px;
-  max-height: calc(100vh - 40px);
-  overflow-y: auto;
+}
+.cal-daynum {
+  min-width: 28px;
+  height: 28px;
+  margin: -2px 0 0 -4px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 15px;
+  font-weight: 500;
+}
+.cal-chip {
+  font-size: 12.5px;
+  line-height: 1.25;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 6px;
+  color: var(--c);
+  background: color-mix(in srgb, var(--c) 15%, transparent);
+  white-space: normal;
+  text-align: left;
+  text-transform: none;
 }
 .cal-ev {
   display: flex;
@@ -793,7 +912,7 @@ onBeforeUnmount(() => {
 
 @media (max-width: 1280px) {
   .cal-body {
-    grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-columns: minmax(0, 1fr) 320px;
   }
   .cal-layers {
     display: none;
@@ -804,62 +923,121 @@ onBeforeUnmount(() => {
   padding: 10px 8px 90px;
 }
 .cal-page.mobile .cal-body {
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
 }
-.cal-page.mobile .cal-today {
+.cal-page.mobile .cal-views {
+  flex: 1 1 100%;
+}
+.cal-page.mobile .cal-seg {
+  flex: 1;
+  padding: 0 6px;
+}
+.cal-page.mobile .cal-side {
   position: static;
   order: -1;
   max-height: none;
 }
-.cal-page.mobile .cal-range {
-  font-size: 15px;
+.cal-page.mobile .cal-title h1 {
+  font-size: 28px;
 }
 </style>
 
 <style>
 /* FullCalendar в тёмной теме сайта: его разметка живёт вне scoped. */
 .cal-page .fc {
-  --fc-border-color: #262933;
-  --fc-page-bg-color: #1b1d25;
-  --fc-neutral-bg-color: #20232d;
-  --fc-neutral-text-color: #b8bccb;
-  --fc-list-event-hover-bg-color: #232633;
-  --fc-today-bg-color: rgba(110, 74, 255, 0.09);
-  --fc-now-indicator-color: #ff5c7a;
-  --fc-highlight-color: rgba(110, 74, 255, 0.22);
-  --fc-event-text-color: #fff;
-  color: #e6e8ef;
+  --fc-border-color: #2b2e37;
+  --fc-page-bg-color: #1a1c22;
+  --fc-neutral-bg-color: #1f2128;
+  --fc-neutral-text-color: #c4c1bb;
+  --fc-list-event-hover-bg-color: #23262e;
+  --fc-today-bg-color: rgba(236, 233, 227, 0.04);
+  --fc-now-indicator-color: #ff8a5c;
+  --fc-highlight-color: rgba(111, 179, 255, 0.18);
+  --fc-event-text-color: #ece9e3;
+  color: #ece9e3;
   font-size: 13px;
 }
-.cal-page .fc .fc-col-header-cell-cushion,
-.cal-page .fc .fc-daygrid-day-number,
-.cal-page .fc .fc-list-day-text,
-.cal-page .fc .fc-list-day-side-text {
-  color: #cfd3e0;
+.cal-page .fc .fc-col-header-cell-cushion {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 4px 8px;
+  color: #8b8e98;
+  font-size: 14px;
+  font-weight: 500;
   text-decoration: none;
   text-transform: capitalize;
 }
-.cal-page .fc .fc-day-today .fc-daygrid-day-number {
-  background: #6e4aff;
-  color: #fff;
-  border-radius: 999px;
-  padding: 2px 7px;
-  margin: 3px;
+.cal-page .fc .fc-daygrid-day-number {
+  color: #ece9e3;
+  text-decoration: none;
+}
+.cal-page .fc .fc-list-day-text,
+.cal-page .fc .fc-list-day-side-text {
+  color: #ece9e3;
+  text-decoration: none;
+  text-transform: capitalize;
 }
 .cal-page .fc .fc-timegrid-slot-label-cushion {
-  color: #7a7f8e;
+  color: #8b8e98;
   font-variant-numeric: tabular-nums;
 }
 .cal-page .fc .fc-timegrid-slot-minor {
   border-top-style: dotted;
 }
+.cal-page .fc .fc-timegrid-col.fc-day-sat {
+  background: rgba(0, 0, 0, 0.18);
+}
 .cal-page .fc-theme-standard .fc-scrollgrid {
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
 }
 .cal-page .fc a {
   color: inherit;
 }
+
+/* Месяц: каждый день — отдельная карточка, как на бумажном плане. */
+.cal-page .fc .fc-dayGridMonth-view {
+  --fc-border-color: transparent;
+  --fc-page-bg-color: transparent;
+  --fc-today-bg-color: transparent;
+}
+.cal-page .fc-dayGridMonth-view .fc-col-header-cell-cushion {
+  align-items: flex-start;
+  padding-left: 10px;
+}
+.cal-page .fc-dayGridMonth-view .fc-daygrid-day-frame {
+  margin: 3px;
+  background: #1a1c22;
+  border: 1px solid #2b2e37;
+  border-radius: 10px;
+}
+.cal-page .fc-dayGridMonth-view .fc-day-sat .fc-daygrid-day-frame {
+  background: #16171c;
+}
+.cal-page .fc-dayGridMonth-view .fc-daygrid-day:hover .fc-daygrid-day-frame {
+  background: #23262e;
+}
+.cal-page .fc-dayGridMonth-view .fc-day-other .fc-daygrid-day-frame {
+  opacity: 0.35;
+}
+.cal-page .fc .fc-daygrid-day-top {
+  flex-direction: row;
+}
+.cal-page .fc-dayGridMonth-view .fc-daygrid-day-number {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  padding: 6px 8px 2px;
+}
+.cal-page .fc .fc-day-today .cal-daynum {
+  background: #ece9e3;
+  color: #111216;
+}
+
 .cal-page .fc .fc-daygrid-block-event .cal-ev {
   flex-direction: row;
   gap: 5px;
@@ -867,33 +1045,34 @@ onBeforeUnmount(() => {
 }
 .cal-page .fc .fc-event {
   border-radius: 6px;
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
+  box-shadow: none;
 }
+.cal-page .fc .fc-daygrid-block-event,
 .cal-page .fc .fc-timegrid-event {
-  border-left-width: 3px;
+  border-width: 0 0 0 3px;
 }
 .cal-page .fc .fc-daygrid-event-dot {
   border-color: inherit;
 }
 .cal-page .fc .cal-pending {
-  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.12) 0 6px, transparent 6px 12px);
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.1) 0 6px, transparent 6px 12px);
 }
 .cal-page .fc .fc-list-event-title,
 .cal-page .fc .fc-list-event-time {
-  color: #e6e8ef;
+  color: #ece9e3;
 }
 .cal-page .fc .fc-list-day-cushion {
-  background: #20232d;
+  background: #1f2128;
 }
 .cal-page .fc .fc-daygrid-more-link {
-  color: #a58bff;
+  color: #6fb3ff;
 }
 .cal-page .fc .fc-popover {
-  background: #1b1d25;
-  border-color: #2b2f3b;
+  background: #1a1c22;
+  border-color: #2b2e37;
 }
 .cal-page .fc .fc-popover-header {
-  background: #20232d;
-  color: #cfd3e0;
+  background: #23262e;
+  color: #c4c1bb;
 }
 </style>
