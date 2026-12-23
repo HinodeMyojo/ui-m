@@ -29,6 +29,7 @@ const STATUSES = [
   { key: "paused", label: "Пауза", color: "#4aa8ff" },
   { key: "done", label: "Готово", color: "#63c94f" },
   { key: "dropped", label: "Отменено", color: "#e5484d" },
+  { key: "shelved", label: "Отложено", color: "#8b7bd8" },
 ];
 
 const LINK_ICONS = { doc: "📄", repo: "🐙", video: "🎬", design: "🎨", other: "🔗" };
@@ -214,7 +215,7 @@ const deadlineLabel = computed(() => {
 });
 
 const isOverdue = computed(() => {
-  if (!props.item.deadline || props.item.status === "done" || props.item.status === "dropped") {
+  if (!props.item.deadline || ["done", "dropped", "shelved"].includes(props.item.status)) {
     return false;
   }
   return new Date(props.item.deadline) < new Date();

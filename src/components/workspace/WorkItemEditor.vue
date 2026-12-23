@@ -41,6 +41,7 @@ const STATUSES = [
   { key: "paused", label: "Пауза", color: "#4aa8ff" },
   { key: "done", label: "Готово", color: "#63c94f" },
   { key: "dropped", label: "Отменено", color: "#e5484d" },
+  { key: "shelved", label: "Отложено", color: "#8b7bd8" },
 ];
 
 const PRIORITIES = [

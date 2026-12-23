@@ -122,6 +122,7 @@ const STATUS = {
   paused: { title: "пауза", color: "#f59e0b" },
   done: { title: "сделано", color: "#22c55e" },
   dropped: { title: "отменено", color: "#64748b" },
+  shelved: { title: "отложено", color: "#8b7bd8" },
 };
 </script>
 

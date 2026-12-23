@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
 import confetti from "@/composables/useConfetti.js";
 import MarkdownView from "./MarkdownView.vue";
+import ProjectBand from "./ProjectBand.vue";
 import { AUTUMN_COLORS } from "@/composables/useAutumn.js";
 import { jiraLinks } from "@/composables/jira.js";
 import { fetchBlockers, resolveBlocker, blockerAgeLabel } from "@/components/blockersApi.js";
@@ -18,6 +19,8 @@ import {
   setWorkMode,
   updateTaskAPI,
 } from "@/components/api.js";
+import { projectOfItem, projectOfSub } from "@/composables/dayProjects.js";
+import { unshelveSub } from "@/composables/shelved.js";
 import { conveyorLocalOn, sendToConveyor } from "@/composables/conveyor.js";
 import { siteInstant, siteMinutes, siteTime, siteYmd } from "@/utils/siteTime.js";
 
@@ -36,6 +39,8 @@ const props = defineProps({
   taskStatuses: { type: Array, default: () => [] },
   // Незакрытые карточки следующего дня — содержимое колонки «Завтра».
   tomorrow: { type: Array, default: () => [] },
+  // Отложенное: { items, subtasks }, одно на все дни.
+  shelved: { type: Object, default: () => ({ items: [], subtasks: [] }) },
   // Порядок доски дня: id карточек и подзадач вперемешку.
   boardOrder: { type: Array, default: () => [] },
   // Плашки «до …» колонки «В работе»: { minutes, scope, defined }.
@@ -51,6 +56,8 @@ const emit = defineEmits([
   "refresh",
   "defer",
   "undefer",
+  "open-shelved",
+  "unshelve",
 ]);
 
 const STATUS_META = {
@@ -59,6 +66,7 @@ const STATUS_META = {
   paused: { label: "Пауза", color: "#4aa8ff" },
   done: { label: "Готово", color: "#63c94f" },
   dropped: { label: "Отменено", color: "#e5484d" },
+  shelved: { label: "Отложено", color: "#8b7bd8" },
 };
 
 // Порядок колонок: сначала то, чем занят, потом план, в конце закрытое.
@@ -90,7 +98,7 @@ function rankOf(id, fallback) {
   return rank === undefined ? fallback : rank;
 }
 
-const groups = computed(() =>
+const columns = computed(() =>
   GROUPS.map((g) => {
     const items = props.items.filter((i) => i.status === g.key);
     const subs = subsByColumn.value[g.key] || [];
@@ -102,12 +110,58 @@ const groups = computed(() =>
   }),
 );
 
+// --- Проекты ---
+
+const projectOf = (card) => (card.sub ? projectOfSub(card.sub) : projectOfItem(card.item));
+const NO_PROJECT = "";
+const titleOf = (card) => projectOf(card)?.title ?? NO_PROJECT;
+
+// Проекты дня с числом незакрытых дел. Одна и та же задача на главной бывает
+// заведена на каждый месяц заново, поэтому сводим по названию.
+const projects = computed(() => {
+  const byTitle = new Map();
+  for (const g of columns.value) {
+    for (const card of g.cards) {
+      const project = projectOf(card) || { title: NO_PROJECT, color: "#5b616e", sticker: "" };
+      const known = byTitle.get(project.title) || { ...project, open: 0 };
+      if (g.key !== "done" && g.key !== "dropped") known.open++;
+      byTitle.set(project.title, known);
+    }
+  }
+  return [...byTitle.values()].sort(
+    (a, b) =>
+      Number(a.title === NO_PROJECT) - Number(b.title === NO_PROJECT) ||
+      b.open - a.open ||
+      a.title.localeCompare(b.title),
+  );
+});
+
+// Выбор переживает перезагрузку дня: доска пересобирается после каждой отметки.
+const savedProject = sessionStorage.getItem("wsProject");
+const pickedProject = ref(savedProject === null ? null : savedProject);
+watch(pickedProject, (title) => {
+  if (title === null) sessionStorage.removeItem("wsProject");
+  else sessionStorage.setItem("wsProject", title);
+});
+const activeProject = computed(() =>
+  projects.value.some((p) => p.title === pickedProject.value) ? pickedProject.value : null,
+);
+
+const groups = computed(() =>
+  activeProject.value === null
+    ? columns.value
+    : columns.value.map((g) => ({
+        ...g,
+        cards: g.cards.filter((card) => titleOf(card) === activeProject.value),
+      })),
+);
+
 // Новый порядок всей доски после того, как карточку бросили в колонку column
 // перед beforeId (null — в конец колонки). Отдаём порядок целиком, по всем
 // колонкам: сервер хранит его одной строкой на день.
 function orderAfterDrop(id, column, beforeId) {
   const byColumn = {};
-  for (const g of groups.value) {
+  for (const g of columns.value) {
     byColumn[g.key] = g.cards.map((c) => c.id).filter((cardId) => cardId !== id);
   }
   const target = byColumn[column];
@@ -230,6 +284,12 @@ async function toggleSub(sub, event) {
 // колонкам, а называться «В работе» у пользователя может что угодно.
 function statusForColumn(column) {
   return props.taskStatuses.find((st) => st.column === column) || null;
+}
+
+// Название статуса пишем, только когда колонка сама его не говорит: в «В работе»
+// лежит и «На проверке», а «Бэклог» в «Плане» — повтор на каждой карточке.
+function ownStatus(sub) {
+  return !!sub.statusName && !sub.done && statusForColumn(sub.column)?.id !== sub.statusId;
 }
 
 async function moveSub(sub, column, card) {
@@ -382,6 +442,24 @@ async function deferSub(sub) {
   }
 }
 
+// --- Отложенное ---
+
+// Отложенное не привязано ко дню: лежит под «Завтра» на любой дате, пока его
+// не вернут.
+const shelvedCount = computed(() => props.shelved.items.length + props.shelved.subtasks.length);
+const shelfOpen = ref(localStorage.getItem("wsShelfOpen") !== "0");
+watch(shelfOpen, (v) => localStorage.setItem("wsShelfOpen", v ? "1" : "0"));
+
+async function returnSub(sub) {
+  subError.value = "";
+  try {
+    await unshelveSub(sub, props.date, props.taskStatuses);
+  } catch (e) {
+    subError.value = e.message || "не удалось вернуть подзадачу";
+  }
+  emit("refresh");
+}
+
 // --- Плашки «до …» в колонке «В работе» ---
 
 // Плашка — это срок: карточка в «до 14» сдаётся сегодня к 14:00. Поэтому
@@ -491,7 +569,7 @@ async function burnSlots() {
   const target = slotMinutes.value.find((m) => m > now);
   if (target === undefined) return;
 
-  const doing = groups.value.find((g) => g.key === "doing");
+  const doing = columns.value.find((g) => g.key === "doing");
   const due = (doing?.cards || []).filter((card) => {
     const slot = cardSlot(card);
     if (slot === SLOT_NONE || slot > now) return false;
@@ -614,8 +692,9 @@ async function resetSlotScope(scope) {
   }
 }
 
-const done = computed(() => props.items.filter((i) => i.status === "done").length);
-const total = computed(() => props.items.filter((i) => i.status !== "dropped").length);
+const dayItems = computed(() => props.items.filter((i) => i.status !== "shelved"));
+const done = computed(() => dayItems.value.filter((i) => i.status === "done").length);
+const total = computed(() => dayItems.value.filter((i) => i.status !== "dropped").length);
 const percent = computed(() => (total.value ? Math.round((done.value / total.value) * 100) : 0));
 const left = computed(() => Math.max(0, total.value - done.value));
 
@@ -742,7 +821,7 @@ function excerpt(item) {
 // Блокеры бывают двух родов: свои у карточки дня и унаследованные от
 // привязанных задач с главной. В счётчик дня идут и те, и те.
 const blockersTotal = computed(() =>
-  props.items.reduce(
+  dayItems.value.reduce(
     (sum, i) =>
       sum +
       (i.openBlockers || 0) +
@@ -760,10 +839,10 @@ const blockersError = ref("");
 const resolvingBlocker = ref("");
 
 const dayBlockers = computed(() => {
-  const items = new Map(props.items.map((i) => [i.id, i]));
+  const items = new Map(dayItems.value.map((i) => [i.id, i]));
   const subs = new Map(visibleSubs.value.map((s) => [s.id, s]));
   const linked = new Map();
-  for (const item of props.items) {
+  for (const item of dayItems.value) {
     for (const task of item.tasks || []) linked.set(task.id, { item, task });
   }
 
@@ -1432,6 +1511,25 @@ onBeforeUnmount(() => {
       </span>
     </div>
 
+    <div v-if="projects.length > 1" class="ovw-projects">
+      <button class="ovw-project" :class="{ on: activeProject === null }" @click="pickedProject = null">
+        Все проекты
+      </button>
+      <button
+        v-for="p in projects"
+        :key="p.title"
+        class="ovw-project"
+        :class="{ on: activeProject === p.title }"
+        :style="{ '--project': p.color }"
+        @click="pickedProject = activeProject === p.title ? null : p.title"
+      >
+        <span v-if="p.sticker">{{ p.sticker }}</span>
+        <span v-else class="ovw-project-dot"></span>
+        <span class="ovw-project-title">{{ p.title || "Без проекта" }}</span>
+        <b>{{ p.open }}</b>
+      </button>
+    </div>
+
     <p class="ovw-hint">
       Перетащите карточку в другую колонку — на телефоне удержите её пальцем.
       Не успеваете — бросьте в «{{ nextTitle }}».
@@ -1522,16 +1620,12 @@ onBeforeUnmount(() => {
               'due-soon': subDue(card.sub).tone === 'soon',
               'due-over': subDue(card.sub).tone === 'bad',
             }"
-            :style="{ '--accent': card.sub.parentColor || card.sub.color || '#e07b39' }"
+            :style="{ '--accent': projectOf(card).color }"
             :data-card-id="card.sub.id"
             @pointerdown="pointerDown($event, card.sub, 'sub')"
           >
-            <div class="ovw-sub-flags">
-              <span class="ovw-sub-flag">с главной</span>
-              <span v-if="card.sub.parentIsGlobal" class="ovw-sub-flag global">глобальная</span>
-              <span v-if="card.sub.linkedItemId" class="ovw-sub-flag dupe" title="В этом дне уже есть карточка, привязанная к этой подзадаче">
-                дубль карточки
-              </span>
+            <ProjectBand :project="projectOf(card)" class="ovw-band">
+              <span v-if="card.sub.parentIsGlobal" title="Глобальная задача">★</span>
               <span
                 class="ovw-sub-flag due"
                 :class="{
@@ -1540,15 +1634,9 @@ onBeforeUnmount(() => {
                   later: subDue(card.sub).tone === 'later',
                 }"
               >
-                ⏳ {{ subDue(card.sub).label }}
+                {{ subDue(card.sub).label }}
               </span>
-            </div>
-
-            <div class="ovw-sub-parent">
-              <span v-if="card.sub.parentSticker" class="ovw-sub-sticker">{{ card.sub.parentSticker }}</span>
-              {{ card.sub.parentTitle }}
-              <span class="ovw-sub-arrow">→</span>
-            </div>
+            </ProjectBand>
 
             <div class="ovw-sub-top">
               <button
@@ -1560,46 +1648,14 @@ onBeforeUnmount(() => {
                 <span v-if="card.sub.done">✓</span>
               </button>
               <span class="ovw-sub-title">{{ card.sub.title }}</span>
-              <span
-                v-if="jiraKeys(card.sub.title)"
-                class="ovw-jira"
-                :title="'Есть ссылка в Jira: ' + jiraKeys(card.sub.title)"
-              >J</span>
-              <span class="ovw-mode ovw-nodrag" :class="{ set: card.sub.workMode }">
-                <button
-                  class="ai"
-                  :class="{ on: card.sub.workMode === 'ai' }"
-                  title="Делаю с ИИ"
-                  @click="pickMode('tasks', card.sub, 'ai', $event)"
-                >🤖</button>
-                <button
-                  class="manual"
-                  :class="{ on: card.sub.workMode === 'manual' }"
-                  title="Делаю руками"
-                  @click="pickMode('tasks', card.sub, 'manual', $event)"
-                >✋</button>
-              </span>
-              <button
-                v-if="card.sub.linkedItemId"
-                class="ovw-sub-move ovw-nodrag"
-                title="Схлопнуть с карточкой дня: останется одна задача"
-                @click="collapseSub(card.sub, $event)"
-              >
-                ⇲
-              </button>
-              <button
-                v-else
-                class="ovw-sub-move ovw-nodrag"
-                title="Сделать карточкой этого дня"
-                @click="subToDay(card.sub, $event)"
-              >
-                ＋
-              </button>
             </div>
 
-            <div v-if="card.sub.statusName || card.sub.openBlockers || card.sub.checksTotal" class="ovw-sub-meta">
+            <div class="ovw-sub-meta">
+              <span v-if="card.sub.linkedItemId" class="ovw-sub-flag dupe" title="В этом дне уже есть карточка, привязанная к этой подзадаче">
+                дубль карточки
+              </span>
               <span
-                v-if="card.sub.statusName"
+                v-if="ownStatus(card.sub)"
                 class="ovw-sub-status"
                 :style="{ borderColor: card.sub.statusColor, color: card.sub.statusColor }"
               >
@@ -1609,6 +1665,43 @@ onBeforeUnmount(() => {
                 ☑ {{ card.sub.checksDone }}/{{ card.sub.checksTotal }}
               </span>
               <span v-if="card.sub.openBlockers" class="ovw-sub-blockers">🚧 {{ card.sub.openBlockers }}</span>
+              <div class="ovw-tools">
+                <span
+                  v-if="jiraKeys(card.sub.title)"
+                  class="ovw-jira"
+                  :title="'Есть ссылка в Jira: ' + jiraKeys(card.sub.title)"
+                >J</span>
+                <span class="ovw-mode ovw-nodrag" :class="{ set: card.sub.workMode }">
+                  <button
+                    class="ai"
+                    :class="{ on: card.sub.workMode === 'ai' }"
+                    title="Делаю с ИИ"
+                    @click="pickMode('tasks', card.sub, 'ai', $event)"
+                  >🤖</button>
+                  <button
+                    class="manual"
+                    :class="{ on: card.sub.workMode === 'manual' }"
+                    title="Делаю руками"
+                    @click="pickMode('tasks', card.sub, 'manual', $event)"
+                  >✋</button>
+                </span>
+                <button
+                  v-if="card.sub.linkedItemId"
+                  class="ovw-sub-move ovw-nodrag"
+                  title="Схлопнуть с карточкой дня: останется одна задача"
+                  @click="collapseSub(card.sub, $event)"
+                >
+                  ⇲
+                </button>
+                <button
+                  v-else
+                  class="ovw-sub-move ovw-nodrag"
+                  title="Сделать карточкой этого дня"
+                  @click="subToDay(card.sub, $event)"
+                >
+                  ＋
+                </button>
+              </div>
             </div>
           </article>
           <article
@@ -1623,10 +1716,12 @@ onBeforeUnmount(() => {
               'due-soon': itemUrgency(card.item)?.tone === 'soon',
               'due-over': itemUrgency(card.item)?.tone === 'over',
             }"
-            :style="{ '--accent': card.item.color || '#1767fd' }"
+            :style="{ '--accent': projectOf(card)?.color || card.item.color || '#1767fd' }"
             :data-card-id="card.item.id"
             @pointerdown="pointerDown($event, card.item)"
           >
+            <ProjectBand v-if="projectOf(card)" :project="projectOf(card)" class="ovw-band" />
+
             <div class="ovw-card-top">
               <button
                 class="ovw-check ovw-nodrag"
@@ -1640,43 +1735,7 @@ onBeforeUnmount(() => {
                 <span v-if="card.item.emoji" class="ovw-card-emoji">{{ card.item.emoji }}</span
                 >{{ card.item.title }}
               </span>
-              <span
-                v-if="jiraKeys(card.item.title, ...(card.item.tasks || []).map((t) => t.title))"
-                class="ovw-jira"
-                :title="
-                  'Есть ссылка в Jira: ' +
-                  jiraKeys(card.item.title, ...(card.item.tasks || []).map((t) => t.title))
-                "
-              >J</span>
               <span v-if="card.item.priority" class="ovw-card-prio">{{ "!".repeat(card.item.priority) }}</span>
-              <span class="ovw-mode ovw-nodrag" :class="{ set: card.item.workMode }">
-                <button
-                  class="ai"
-                  :class="{ on: card.item.workMode === 'ai' }"
-                  title="Делаю с ИИ"
-                  @click="pickMode('items', card.item, 'ai', $event)"
-                >🤖</button>
-                <button
-                  class="manual"
-                  :class="{ on: card.item.workMode === 'manual' }"
-                  title="Делаю руками"
-                  @click="pickMode('items', card.item, 'manual', $event)"
-                >✋</button>
-              </span>
-              <button
-                v-if="!card.item.daily"
-                class="ovw-card-carry ovw-nodrag"
-                :class="{ on: card.item.autoCarry }"
-                :disabled="carryBusy.has(card.item.id)"
-                :title="
-                  card.item.autoCarry
-                    ? 'Переносится на следующий день, пока не закрою — выключить'
-                    : 'Переносить на следующий день, пока не закрою'
-                "
-                @click="toggleCarry(card.item, $event)"
-              >
-                ↻
-              </button>
             </div>
 
             <div v-if="timeOf(card.item)" class="ovw-when" :class="timeOf(card.item).tone">
@@ -1798,6 +1857,44 @@ onBeforeUnmount(() => {
               >
                 ↻<template v-if="card.item.carryCount"> {{ card.item.carryCount }}</template>
               </span>
+              <div class="ovw-tools">
+                <span
+                  v-if="jiraKeys(card.item.title, ...(card.item.tasks || []).map((t) => t.title))"
+                  class="ovw-jira"
+                  :title="
+                    'Есть ссылка в Jira: ' +
+                    jiraKeys(card.item.title, ...(card.item.tasks || []).map((t) => t.title))
+                  "
+                >J</span>
+                <span class="ovw-mode ovw-nodrag" :class="{ set: card.item.workMode }">
+                  <button
+                    class="ai"
+                    :class="{ on: card.item.workMode === 'ai' }"
+                    title="Делаю с ИИ"
+                    @click="pickMode('items', card.item, 'ai', $event)"
+                  >🤖</button>
+                  <button
+                    class="manual"
+                    :class="{ on: card.item.workMode === 'manual' }"
+                    title="Делаю руками"
+                    @click="pickMode('items', card.item, 'manual', $event)"
+                  >✋</button>
+                </span>
+                <button
+                  v-if="!card.item.daily"
+                  class="ovw-card-carry ovw-nodrag"
+                  :class="{ on: card.item.autoCarry }"
+                  :disabled="carryBusy.has(card.item.id)"
+                  :title="
+                    card.item.autoCarry
+                      ? 'Переносится на следующий день, пока не закрою — выключить'
+                      : 'Переносить на следующий день, пока не закрою'
+                  "
+                  @click="toggleCarry(card.item, $event)"
+                >
+                  ↻
+                </button>
+              </div>
             </div>
           </article>
         </template>
@@ -1823,8 +1920,9 @@ onBeforeUnmount(() => {
       <!-- Шестая колонка — не статус, а следующий день: сюда сбрасывают всё,
            что сегодня не успевается. Стоит отдельно от ленты статусов и уже
            её: это выход из дня, а не ещё одно его состояние. -->
+      <div class="ovw-side">
       <section
-        class="ovw-col next"
+        class="ovw-col"
         :class="{ hot: drag?.over === NEXT }"
         :data-status="NEXT"
       >
@@ -1871,6 +1969,55 @@ onBeforeUnmount(() => {
           </button>
         </article>
       </section>
+
+      <section class="ovw-col" :class="{ hot: drag?.over === 'shelved' }" data-status="shelved">
+        <button
+          class="ovw-col-head ovw-shelf-head"
+          :style="{ '--status': STATUS_META.shelved.color }"
+          :title="shelfOpen ? 'Свернуть' : 'Показать'"
+          @click="shelfOpen = !shelfOpen"
+        >
+          <span class="ovw-col-dot"></span>
+          Отложено
+          <span class="ovw-col-count">{{ shelvedCount }} {{ shelfOpen ? "▾" : "▸" }}</span>
+        </button>
+
+        <div v-if="drag?.over === 'shelved'" class="ovw-slot"></div>
+        <div v-else-if="!shelvedCount" class="ovw-col-empty">сюда — то, что пока не делаю</div>
+
+        <template v-if="shelfOpen">
+          <article
+            v-for="sub in shelved.subtasks"
+            :key="sub.id"
+            class="ovw-next-card open"
+            :style="{ '--accent': projectOfSub(sub).color }"
+            @click="emit('open-sub', sub.id)"
+          >
+            <span class="ovw-next-title">
+              <span class="ovw-next-project">{{ sub.parentSticker }} {{ sub.parentTitle }}</span>
+              {{ sub.title }}
+            </span>
+            <button class="ovw-next-back" title="Вернуть в план этого дня" @click.stop="returnSub(sub)">↩</button>
+          </article>
+          <article
+            v-for="item in shelved.items"
+            :key="item.id"
+            class="ovw-next-card open"
+            :style="{ '--accent': item.color || '#1767fd' }"
+            @click="emit('open-shelved', item)"
+          >
+            <span class="ovw-next-title">
+              <span v-if="item.emoji">{{ item.emoji }} </span>{{ item.title || "без названия" }}
+            </span>
+            <button
+              class="ovw-next-back"
+              title="Вернуть в план этого дня"
+              @click.stop="emit('unshelve', item.id)"
+            >↩</button>
+          </article>
+        </template>
+      </section>
+      </div>
     </div>
 
     <div v-if="!items.length" class="ovw-empty">
@@ -2219,9 +2366,64 @@ onBeforeUnmount(() => {
   padding-bottom: 8px;
 }
 
-.ovw-col.next {
+.ovw-side {
   width: 220px;
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.ovw-shelf-head {
+  width: 100%;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.ovw-projects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.ovw-project {
+  --project: #8f95a6;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--project) 40%, #262a36);
+  background: color-mix(in srgb, var(--project) 9%, #1b1d24);
+  color: #cfd3e0;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.ovw-project:hover {
+  border-color: var(--project);
+}
+
+.ovw-project.on {
+  background: color-mix(in srgb, var(--project) 34%, #1b1d24);
+  border-color: var(--project);
+  color: #fff;
+}
+
+.ovw-project-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--project);
+  flex-shrink: 0;
+}
+
+.ovw-project-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ovw-next-due {
@@ -2263,6 +2465,17 @@ onBeforeUnmount(() => {
   bottom: 0;
   width: 3px;
   background: var(--accent);
+}
+
+.ovw-next-card.open {
+  cursor: pointer;
+}
+
+.ovw-next-project {
+  display: block;
+  color: color-mix(in srgb, var(--accent) 45%, #fff);
+  font-size: 11.5px;
+  font-weight: 700;
 }
 
 .ovw-next-title {
@@ -2608,6 +2821,15 @@ onBeforeUnmount(() => {
 
 /* --- Карточка --- */
 
+/* Шапка проекта ложится на край карточки, поверх её отступов. */
+.ovw-card > .ovw-band {
+  margin: -12px -13px 0 -16px;
+}
+
+.ovw-sub > .ovw-band {
+  margin: -10px -12px 0 -16px;
+}
+
 .ovw-card {
   position: relative;
   background: linear-gradient(160deg, #1e2129, #1a1c23);
@@ -2746,8 +2968,6 @@ onBeforeUnmount(() => {
 /* Признак ссылки в Jira — тот же синий кружок, что на кнопке в карточке. */
 .ovw-jira {
   flex-shrink: 0;
-  align-self: flex-start;
-  margin-top: 3px;
   display: inline-grid;
   place-items: center;
   width: 18px;
@@ -2768,7 +2988,6 @@ onBeforeUnmount(() => {
   border: 1px solid #2f3340;
   border-radius: 14px;
   overflow: hidden;
-  align-self: flex-start;
 }
 
 .ovw-mode button {
@@ -3025,6 +3244,7 @@ onBeforeUnmount(() => {
 
 .ovw-card-meta {
   display: flex;
+  align-items: center;
   gap: 5px;
   flex-wrap: wrap;
 }
@@ -3189,13 +3409,13 @@ onBeforeUnmount(() => {
 
 /* --- Подзадача с главной страницы --- */
 
-/* Стоит в колонке своего статуса, но карточкой дня не притворяется: тёплая
-   рамка, штриховка и ярлык «с главной» отличают её с одного взгляда. */
+/* Стоит в колонке своего статуса вперемешку с карточками дня; рамка — цвета
+   своего проекта. */
 .ovw-sub {
   position: relative;
   cursor: grab;
-  background: linear-gradient(160deg, rgba(224, 123, 57, 0.11), rgba(26, 28, 35, 0.9));
-  border: 1px dashed rgba(224, 123, 57, 0.45);
+  background: linear-gradient(160deg, #1e2129, #1a1c23);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, #262a36);
   border-radius: 14px;
   padding: 10px 12px 10px 16px;
   display: flex;
@@ -3216,7 +3436,7 @@ onBeforeUnmount(() => {
 }
 
 .ovw-sub:hover {
-  border-color: rgba(224, 123, 57, 0.8);
+  border-color: var(--accent);
 }
 
 .ovw-sub:active {
@@ -3234,8 +3454,7 @@ onBeforeUnmount(() => {
 /* Дело со сроком на ближайшие дни стоит в дне, но не спорит за внимание с тем,
    что горит сегодня. Под курсором — в полную силу: читать его всё равно надо. */
 .ovw-sub.future:not(.muted) {
-  opacity: 0.62;
-  border-style: dotted;
+  opacity: 0.72;
 }
 
 .ovw-sub.future:not(.muted):hover {
@@ -3246,12 +3465,6 @@ onBeforeUnmount(() => {
   animation: pop 0.62s cubic-bezier(0.2, 1.4, 0.4, 1);
   border-color: #63c94f;
   box-shadow: 0 0 24px rgba(99, 201, 79, 0.35);
-}
-
-.ovw-sub-flags {
-  display: flex;
-  gap: 5px;
-  flex-wrap: wrap;
 }
 
 .ovw-sub-flag {
@@ -3265,33 +3478,15 @@ onBeforeUnmount(() => {
   padding: 1px 8px;
 }
 
-.ovw-sub-flag.global {
-  color: #ffd666;
-}
-
 .ovw-sub-flag.due {
   color: #cfd3e0;
   background: #16171d;
   border-color: #262a36;
   text-transform: none;
   letter-spacing: 0;
-  margin-left: auto;
-}
-
-/* Путь до подзадачи: без родителя непонятно, из чего она вообще. */
-.ovw-sub-parent {
-  color: #a5896a;
-  font-size: 11.5px;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-
-.ovw-sub-arrow {
-  color: #6e7382;
-}
-
-.ovw-sub-sticker {
-  margin-right: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .ovw-sub-top {
@@ -3335,9 +3530,19 @@ onBeforeUnmount(() => {
 
 .ovw-sub-meta {
   display: flex;
+  align-items: center;
   gap: 5px;
   flex-wrap: wrap;
   padding-left: 31px;
+}
+
+/* Кнопки — в нижней строке, справа: рядом с названием они отбирали у него
+   половину ширины. */
+.ovw-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .ovw-sub-status {
@@ -3397,7 +3602,7 @@ onBeforeUnmount(() => {
   /* На телефоне «Завтра» уходит под ленту статусов во всю ширину: узкая
      колонка сбоку там просто не поместилась бы, а бросать в неё пальцем
      нужно ещё чаще, чем мышью. */
-  .ovw-col.next {
+  .ovw-side {
     width: 100%;
   }
   .ovw-day {

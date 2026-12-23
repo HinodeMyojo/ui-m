@@ -84,7 +84,7 @@ const nowLabel = computed(() =>
 // Карточки «Сегодня»: сначала со временем, сделанные — вниз.
 const sortedCards = computed(() =>
   [...props.cards]
-    .filter((c) => c.status !== "dropped")
+    .filter((c) => c.status !== "dropped" && c.status !== "shelved")
     .sort((a, b) => {
       const done = Number(a.status === "done") - Number(b.status === "done");
       if (done) return done;

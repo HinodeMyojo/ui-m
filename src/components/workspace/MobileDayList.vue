@@ -1,6 +1,8 @@
 <script setup>
 import { computed, ref } from "vue";
 import { checkTask, setTaskLogStatus, updateTaskAPI } from "@/components/api.js";
+import { projectOfItem, projectOfSub } from "@/composables/dayProjects.js";
+import { unshelveSub } from "@/composables/shelved.js";
 import { siteDate, siteTime, siteYmd } from "@/utils/siteTime.js";
 
 // Дела дня на телефоне — список, а не доска.
@@ -17,12 +19,13 @@ const props = defineProps({
   mainSubtasks: { type: Array, default: () => [] },
   taskStatuses: { type: Array, default: () => [] },
   tomorrow: { type: Array, default: () => [] },
+  shelved: { type: Object, default: () => ({ items: [], subtasks: [] }) },
   boardOrder: { type: Array, default: () => [] },
   date: { type: String, required: true },
   isToday: { type: Boolean, default: false },
   carryCount: { type: Number, default: 0 },
 });
-const emit = defineEmits(["open", "open-sub", "status", "defer", "undefer", "add", "carry", "refresh"]);
+const emit = defineEmits(["open", "open-sub", "status", "defer", "undefer", "unshelve", "add", "carry", "refresh"]);
 
 const STATUS_COLORS = {
   todo: "#5b616e",
@@ -99,6 +102,11 @@ function toggleFold(key) {
 }
 const soonOpen = ref(false);
 const tomorrowOpen = ref(false);
+const shelfOpen = ref(false);
+const shelfRows = computed(() => [
+  ...props.shelved.subtasks.map((row) => ({ row, kind: "shelved-sub", project: projectOfSub(row) })),
+  ...props.shelved.items.map((row) => ({ row, kind: "shelved-item", project: null })),
+]);
 
 // --- Подписи ---
 
@@ -145,7 +153,6 @@ function itemMeta(item) {
 
 function subMeta(sub) {
   const parts = [];
-  if (sub.parentTitle) parts.push({ text: `📌 ${sub.parentTitle}` });
   const t = clock(sub.deadline);
   if (t !== "00:00") parts.push({ text: `до ${t}` });
   if (sub.openBlockers) parts.push({ text: `🚧 ${sub.openBlockers}`, tone: "bad" });
@@ -224,7 +231,7 @@ function submit() {
 
 // --- Меню строки ---
 
-const sheet = ref(null); // { kind: "item" | "sub" | "tomorrow", row }
+const sheet = ref(null); // { kind: "item" | "sub" | "tomorrow" | "shelved-item" | "shelved-sub", row }
 
 function openSheet(kind, row) {
   sheet.value = { kind, row };
@@ -242,6 +249,7 @@ const sheetActions = computed(() => {
   if (kind === "tomorrow") {
     return [{ key: "undefer", icon: "↩", label: props.isToday ? "Вернуть на сегодня" : "Вернуть в этот день" }];
   }
+  if (kind.startsWith("shelved")) return [{ key: "unshelve", icon: "↩", label: "Вернуть в план" }];
   const current = kind === "sub" ? row.column || "todo" : row.status;
   const list = [];
   if (current !== "doing") list.push({ key: "doing", icon: "▶️", label: "В работу" });
@@ -249,6 +257,7 @@ const sheetActions = computed(() => {
   if (current !== "paused") list.push({ key: "paused", icon: "⏸", label: "На паузу" });
   if (current !== "done") list.push({ key: "done", icon: "✅", label: "Сделано" });
   list.push({ key: "defer", icon: "➡️", label: props.isToday ? "На завтра" : "На следующий день" });
+  list.push({ key: "shelved", icon: "📦", label: "Отложить" });
   if (kind === "item" && current !== "dropped") list.push({ key: "dropped", icon: "✖️", label: "Отменить", tone: "bad" });
   list.push({ key: "open", icon: "📄", label: "Открыть карточку" });
   return list;
@@ -261,6 +270,19 @@ async function act(key) {
 
   if (kind === "tomorrow") {
     emit("undefer", { id: row.id });
+    return;
+  }
+  if (kind === "shelved-item") {
+    emit("unshelve", row.id);
+    return;
+  }
+  if (kind === "shelved-sub") {
+    try {
+      await unshelveSub(row, props.date, props.taskStatuses);
+    } catch (e) {
+      error.value = e.message || "не удалось вернуть подзадачу";
+    }
+    emit("refresh");
     return;
   }
   if (key === "open") {
@@ -351,6 +373,11 @@ async function act(key) {
               <span v-if="row.item.status === 'done'">✓</span>
             </button>
             <button class="mdl-body" @click="emit('open', row.item.id)">
+              <span
+                v-if="projectOfItem(row.item)"
+                class="mdl-project"
+                :style="{ '--project': projectOfItem(row.item).color }"
+              >{{ projectOfItem(row.item).sticker }} {{ projectOfItem(row.item).title }}</span>
               <span class="mdl-title">
                 <template v-if="row.item.emoji">{{ row.item.emoji }} </template>{{ row.item.title || "Без названия" }}
               </span>
@@ -373,6 +400,8 @@ async function act(key) {
               <span v-if="row.sub.done">✓</span>
             </button>
             <button class="mdl-body" @click="emit('open-sub', row.sub.id)">
+              <span class="mdl-project" :style="{ '--project': projectOfSub(row.sub).color }"
+                >{{ row.sub.parentSticker }} {{ row.sub.parentTitle }}</span>
               <span class="mdl-title">{{ row.sub.title }}</span>
               <span class="mdl-meta">
                 <span v-for="(m, i) in subMeta(row.sub)" :key="i" class="mdl-chip" :class="m.tone">{{ m.text }}</span>
@@ -393,8 +422,9 @@ async function act(key) {
         <li v-for="sub in soonSubs" :key="sub.id" class="mdl-row soon">
           <span class="mdl-when">{{ soonLabel(sub) }}</span>
           <button class="mdl-body" @click="emit('open-sub', sub.id)">
+            <span class="mdl-project" :style="{ '--project': projectOfSub(sub).color }"
+              >{{ sub.parentSticker }} {{ sub.parentTitle }}</span>
             <span class="mdl-title">{{ sub.title }}</span>
-            <span v-if="sub.parentTitle" class="mdl-meta"><span class="mdl-chip">📌 {{ sub.parentTitle }}</span></span>
           </button>
         </li>
       </ul>
@@ -412,6 +442,23 @@ async function act(key) {
             <span class="mdl-title"><template v-if="t.emoji">{{ t.emoji }} </template>{{ t.title }}</span>
           </span>
           <button class="mdl-menu" aria-label="Действия" @click="openSheet('tomorrow', t)">⋯</button>
+        </li>
+      </ul>
+    </section>
+
+    <section v-if="shelfRows.length" class="mdl-sec">
+      <button class="mdl-sec-head fold" @click="shelfOpen = !shelfOpen">
+        📦 Отложено · {{ shelfRows.length }}
+        <span class="mdl-chev">{{ shelfOpen ? "▾" : "▸" }}</span>
+      </button>
+      <ul v-if="shelfOpen" class="mdl-list">
+        <li v-for="s in shelfRows" :key="s.row.id" class="mdl-row soon">
+          <span class="mdl-body static">
+            <span v-if="s.project" class="mdl-project" :style="{ '--project': s.project.color }"
+              >{{ s.project.sticker }} {{ s.project.title }}</span>
+            <span class="mdl-title"><template v-if="s.row.emoji">{{ s.row.emoji }} </template>{{ s.row.title }}</span>
+          </span>
+          <button class="mdl-menu" aria-label="Действия" @click="openSheet(s.kind, s.row)">⋯</button>
         </li>
       </ul>
     </section>
@@ -638,6 +685,19 @@ async function act(key) {
 }
 .mdl-body.static {
   cursor: default;
+}
+.mdl-project {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 1px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--project) 26%, #191b22);
+  color: color-mix(in srgb, var(--project) 35%, #fff);
+  font-size: 12.5px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .mdl-title {
   font-size: 16px;

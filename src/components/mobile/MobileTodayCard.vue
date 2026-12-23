@@ -43,7 +43,7 @@ async function load() {
   }
 }
 
-const items = computed(() => day.value?.items || []);
+const items = computed(() => (day.value?.items || []).filter((i) => i.status !== "shelved"));
 const totals = computed(() => day.value?.totals || null);
 
 // Хвосты прошлых дней сервер отдаёт отдельно — на телефоне это самая полезная

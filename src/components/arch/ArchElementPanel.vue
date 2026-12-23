@@ -70,7 +70,7 @@ function linkTask() {
   arch.go("tasks");
 }
 
-const STATUS = { todo: "в плане", doing: "в работе", paused: "пауза", done: "сделано", dropped: "отменено" };
+const STATUS = { todo: "в плане", doing: "в работе", paused: "пауза", done: "сделано", dropped: "отменено", shelved: "отложено" };
 </script>
 
 <template>

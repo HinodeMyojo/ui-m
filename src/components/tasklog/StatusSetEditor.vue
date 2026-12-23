@@ -13,7 +13,7 @@ const emit = defineEmits(["close", "changed"]);
 const statuses = ref([]);
 const loading = ref(true);
 const error = ref("");
-const draft = ref({ name: "", color: "#5b616e", isFinal: false, isBlocked: false });
+const draft = ref({ name: "", color: "#5b616e", isFinal: false, isBlocked: false, isShelved: false });
 
 const PALETTE = ["#5b616e", "#ffd666", "#e5484d", "#4aa8ff", "#63c94f", "#6e4aff", "#ff7ac6", "#ff8a3d"];
 
@@ -35,7 +35,7 @@ async function add() {
   if (!name) return;
   try {
     await createTaskStatus({ ...draft.value, name, position: statuses.value.length });
-    draft.value = { name: "", color: "#5b616e", isFinal: false, isBlocked: false };
+    draft.value = { name: "", color: "#5b616e", isFinal: false, isBlocked: false, isShelved: false };
     await load();
     emit("changed");
   } catch (e) {
@@ -51,6 +51,7 @@ async function save(status) {
       position: status.position,
       isFinal: status.isFinal,
       isBlocked: status.isBlocked,
+      isShelved: status.isShelved,
     });
     emit("changed");
   } catch (e) {
@@ -94,7 +95,8 @@ async function move(index, delta) {
 
       <div class="sse-hint">
         Набор общий для всех задач и подзадач. «Финальный» — задача считается сделанной,
-        «блокирующий» — подсвечивается как проблема.
+        «блокирующий» — подсвечивается как проблема, «отложено» — уходит из «Сегодня», но
+        остаётся открытой.
       </div>
 
       <div class="sse-body">
@@ -116,6 +118,9 @@ async function move(index, delta) {
           </label>
           <label class="sse-flag" title="Блокирующий статус">
             <input type="checkbox" v-model="s.isBlocked" @change="save(s)" /> 🚧
+          </label>
+          <label class="sse-flag" title="Отложено: из дней уходит, лежит в «Отложено» на доске">
+            <input type="checkbox" v-model="s.isShelved" @change="save(s)" /> 📦
           </label>
           <button class="sse-icon" @click="move(i, -1)">↑</button>
           <button class="sse-icon" @click="move(i, 1)">↓</button>

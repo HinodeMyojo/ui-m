@@ -170,8 +170,12 @@ const items = computed(() => day.value?.items || []);
 const hasDisciplineCards = computed(() => items.value.some((i) => i.daily && i.inDiscipline));
 
 const selected = computed(() => items.value.find((i) => i.id === selectedId.value) || null);
+const shelved = computed(() => day.value?.shelved || { items: [], subtasks: [] });
 const selectedSub = computed(
-  () => (day.value?.mainSubtasks || []).find((s) => s.id === selectedSubId.value) || null,
+  () =>
+    [...(day.value?.mainSubtasks || []), ...shelved.value.subtasks].find(
+      (s) => s.id === selectedSubId.value,
+    ) || null,
 );
 // Что именно показывает ящик: пока сущность на месте, он открыт.
 const drawerItem = computed(() => (drawerKind.value === "sub" ? selectedSub.value : selected.value));
@@ -318,6 +322,21 @@ async function undeferItem({ id, shiftDeadline }) {
     error.value = e.message;
   }
   await load({ keepSelection: false });
+}
+
+// Отложенная карточка возвращается в план открытого дня: в него её ставит сервер.
+async function unshelveItem(id) {
+  try {
+    await setWorkItemStatus(id, { status: "todo", date: date.value });
+  } catch (e) {
+    error.value = e.message;
+  }
+  await load();
+}
+
+// Отложенная карточка стоит в своём прежнем дне — там её и открываем.
+function openShelved({ id, date: itemDate }) {
+  if (itemDate) openFromSearch({ date: itemDate, itemId: id });
 }
 
 // --- Телефон ---
@@ -658,12 +677,14 @@ function humanMinutes(minutes) {
       :task-statuses="day?.taskStatuses || []"
       :tomorrow="day?.tomorrow || []"
       :board-order="day?.boardOrder || []"
+      :shelved="shelved"
       :carry-count="carryCount"
       @open="openItem"
       @open-sub="openSub"
       @status="setItemStatus"
       @defer="mobileDefer"
       @undefer="mobileUndefer"
+      @unshelve="unshelveItem"
       @add="quickAdd"
       @carry="carryOpen = true"
       @refresh="load"
@@ -679,6 +700,7 @@ function humanMinutes(minutes) {
       :tomorrow="day?.tomorrow || []"
       :board-order="day?.boardOrder || []"
       :slots="day?.slots"
+      :shelved="shelved"
       @open="openItem"
       @open-sub="openSub"
       @add="addItem"
@@ -686,6 +708,8 @@ function humanMinutes(minutes) {
       @reorder="reorderBoard"
       @defer="deferItem"
       @undefer="undeferItem"
+      @open-shelved="openShelved"
+      @unshelve="unshelveItem"
       @sort="sortByTime"
       @refresh="load"
     />
