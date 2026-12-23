@@ -1371,17 +1371,26 @@ function pointerUp(event) {
     state.slot !== cardSlot(state.kind === "sub" ? { sub: started.item } : { item: started.item });
 
   if (state.kind === "sub") {
-    if (toSlot && state.slot === SLOT_NONE) {
+    // «Без срока» — верхняя плашка «В работе», и бросок из соседней колонки
+    // часто приходится на неё. Подзадача от этого только меняет колонку, а
+    // срок оставляет: снять его у подзадачи с главной нельзя.
+    const keepDeadline = toSlot && state.slot === SLOT_NONE;
+    if (keepDeadline && state.over === state.from) {
       subError.value = "у подзадачи с главной срок обязателен — положите её в плашку";
       return;
     }
+    let moved = Promise.resolve();
     if (state.over !== state.from) {
-      moveSub(started.item, state.over, started?.card);
+      moved = moveSub(started.item, state.over, started?.card);
       // В колонку без статуса на главной («Отменено») moveSub подзадачу не
       // пустит — тогда и порядок не трогаем, она остаётся на своём месте.
       if (state.over === "dropped" || !statusForColumn(state.over)) return;
     }
-    if (toSlot) setSubSlot(started.item, state.slot).then((ok) => ok && emit("refresh"));
+    // Срок — только после статуса: сервер сохраняет задачу целиком, и срок,
+    // ушедший параллельно, возвращал подзадаче прежний статус.
+    if (toSlot && !keepDeadline) {
+      moved.then(() => setSubSlot(started.item, state.slot)).then((ok) => ok && emit("refresh"));
+    }
     emit("reorder", { order: orderAfterDrop(state.id, state.over, state.beforeId) });
     return;
   }
